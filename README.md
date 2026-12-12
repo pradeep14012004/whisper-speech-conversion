@@ -28,7 +28,7 @@ The application loads `openai/whisper-large-v3` using Hugging Face Transformers 
 
 - Mandarin transcription: `language="chinese"`, `task="transcribe"`.
 - Beam search: `num_beams=5`.
-- Maximum generated tokens per window: 448.
+- Maximum generated tokens per window: 420.
 - Long audio: sequential 30-second windows with a 5-second overlap; matching text is merged at chunk boundaries.
 - Maximum accepted audio duration: 120 seconds.
 - Device selection: CUDA, Apple MPS, then CPU.
