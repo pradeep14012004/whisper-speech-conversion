@@ -1,18 +1,11 @@
 flowchart TD
-    A["Whispered Chinese audio upload"] --> C["Decode, mono mix, resample to 16 kHz"]
-    B["Matching video upload"] --> D["Sample 16 frames over video"]
-    D --> E["Grayscale + resize to 48×48"]
-    C --> F["Whisper-small encoder + LoRA"]
-    F --> G["Audio hidden states, 768-D"]
-    E --> H["CNN frame encoder, 128-D"]
-    G --> I["AVResidualAdapter: 256-D fusion; 4-head cross-attention"]
-    H --> I
-    I --> J["Whisper decoder → Chinese transcript"]
-    J --> K["NLLB-200 distilled 600M: Chinese → English"]
-    K --> L["English translation"]
-    L --> M["Edge TTS: en-US-AriaNeural"]
-    M --> N["English MP3"]
-    J --> O["Streamlit displays transcript, translation, audio"]
-    L --> O
-    N --> O
-    X["Archived acoustic / mel / HiFi-GAN experiments"] -. "inactive; not used by app.py" .-> Y["archive/conversion_experiments/"]
+    A["Chinese audio upload"] --> B["Mono mix + resample to 16 kHz"]
+    B --> C["Overlapping 30-second windows"]
+    C --> D["OpenAI Whisper-large-v3"]
+    D --> E["Mandarin transcript"]
+    E --> F["Optional conservative Qwen3 correction"]
+    F --> G["NLLB-200: Chinese → English"]
+    G --> H["Edge TTS: en-US-AriaNeural"]
+    H --> I["English MP3"]
+    V["Optional matching video"] --> P["OpenCV preview frames only"]
+    X["Legacy Whisper-small LoRA / AV experiments"] -. "not loaded by active app.py" .-> Y["Training and evaluation scripts"]
