@@ -1,25 +1,28 @@
 # Whisper-large-v3 Chinese Transcription → English Speech
 
-A Streamlit research demo that transcribes whispered Chinese audio with **OpenAI Whisper-large-v3**, optionally applies conservative local Qwen3 correction, translates the transcript into English, and generates English speech with Edge TTS.
+A Streamlit research demo that transcribes Mandarin audio with **OpenAI Whisper-large-v3**, optionally adds CMLR visual-only lip reading from synchronized video, uses conservative local Qwen3 text-level adjudication, translates the selected transcript into English, and generates English speech with Edge TTS.
 
 **Active application:** `app.py`  
 **Repository:** https://github.com/pradeep14012004/whisper-speech-conversion
 
-> The active ASR model is the full Whisper-large-v3 checkpoint. Earlier Whisper-small LoRA and audio-visual adapter experiments remain in the repository for reproducibility but are not loaded by the active app. Video is optional and used only for preview.
+> The active audio ASR model is the full Whisper-large-v3 checkpoint. When the optional CMLR visual model is installed, synchronized video is also used for a separate lip-reading hypothesis. Earlier Whisper-small LoRA and audio-visual adapter experiments remain in the repository for reproducibility but are not loaded by the active app.
 
 ## Pipeline overview
 
 ```mermaid
 flowchart TD
-    A["Chinese audio upload"] --> B["Mono mix + resample to 16 kHz"]
-    B --> C["Overlapping 30-second windows"]
-    C --> D["OpenAI Whisper-large-v3"]
-    D --> E["Mandarin transcript"]
-    E --> F["Optional conservative Qwen3 correction"]
-    F --> G["NLLB-200 Chinese → English"]
-    G --> H["Edge TTS"]
-    H --> I["English MP3"]
-    V["Optional matching video"] --> P["OpenCV preview frames only"]
+    A["Synchronized Mandarin audio + video"] --> B["Whisper-large-v3 audio ASR"]
+    A --> C["CMLR visual-only lip reading (optional)"]
+    B --> D["Audio transcript"]
+    C --> E["Visual transcript"]
+    D --> F["Conservative Qwen3 text-level adjudication"]
+    E --> F
+    F --> G["Selected Mandarin transcript"]
+    G --> H["NLLB-200 Chinese → English"]
+    H --> I["Edge TTS"]
+    I --> J["English MP3"]
+    K["Audio-only input"] --> B
+    L["CMLR unavailable"] -. "safe audio fallback" .-> D
 ```
 
 ### Active transcription configuration
@@ -247,7 +250,7 @@ See [docs/EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md) and [FINAL_RESULTS.
 ## Known limitations
 
 - Large-v3 has substantial memory requirements. CPU inference can be slow.
-- The app's current ASR path is audio-only; video frames are preview material and do not contribute to recognition.
+- CMLR lip reading is optional and requires separately installed upstream checkpoints and dependencies. Without them, the app reports the setup issue and continues with Whisper-large-v3 audio-only recognition.
 - Long clips are transcribed as overlapping windows. Text matching at chunk boundaries is approximate; inspect the transcript for repetitions or missing words.
 - Translation and English TTS have not been quantitatively evaluated in the committed results.
 - Edge TTS requires network access.
