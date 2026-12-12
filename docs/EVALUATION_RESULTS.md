@@ -4,7 +4,7 @@ This report separates **recomputed official-test ASR results** from **historical
 
 ## 1. Active checkpoint versus historical pilot
 
-The current app in `app.py` loads `outputs/whisper_lora_small/` and `outputs/av_transcription_full.pt`.
+The current app in `app.py` loads the full `openai/whisper-large-v3` checkpoint directly through Hugging Face Transformers. It does not load the legacy Whisper-small LoRA adapters or AV residual checkpoint.
 
 The historical AV pilot report in `FINAL_RESULTS.txt` refers to `outputs/av_transcription_pilot.pt`, a different checkpoint that is not loaded by the current app. Pilot scores below must not be attributed to the full checkpoint.
 
@@ -26,7 +26,7 @@ All three results use 65,134 normalized reference characters and have zero empty
 | Whisper-small + project LoRA — `outputs/evaluation/official_test_lora_predictions.csv` | 3,289 | 40.45% | 92 / 3,289 (2.80%) |
 | Whisper-large-v3 base comparison — `outputs/evaluation/official_test_large_v3_predictions.csv` | 3,289 | 18.81% | 798 / 3,289 (24.26%) |
 
-On these saved predictions, LoRA improves Whisper-small corpus CER by about 1.82 percentage points. Whisper-large-v3 is an **offline comparison model**, not the ASR backbone used by the Streamlit app.
+On these saved predictions, LoRA improves Whisper-small corpus CER by about 1.82 percentage points. Whisper-large-v3 is now the active ASR backbone used by the Streamlit app.
 
 ### Per-speaker corpus CER range
 
@@ -67,11 +67,11 @@ Evaluation code includes:
 - Exact matches, empty predictions, per-speaker CER, and utterance-level AV improvement/worsening/ties.
 - Greedy versus beam-search decoding comparisons on a small validation subset.
 
-A numeric WER summary and a committed beam-search summary are not present in the result artifacts reviewed for this report. A saved benchmark for the active full AV checkpoint is also missing. Rerun those evaluations with the matching datasets, manifests, and checkpoints before reporting values.
+A numeric WER summary and a committed beam-search summary are not present in the result artifacts reviewed for this report. The historical AV checkpoints are not part of the active large-v3 application. Rerun legacy evaluations with the matching datasets, manifests, and checkpoints before reporting values.
 
 ## 5. Translation and generated speech
 
-The app uses NLLB-200 distilled 600M for Chinese-to-English translation and Edge TTS (`en-US-AriaNeural`) to synthesize English speech. The repository does not currently contain validated BLEU, chrF, COMET, human translation scores, a MOS/listener study, objective generated-speech quality scores, or a completed end-to-end benchmark for the app's transcription → translation → speech path. ASR CER does not measure translation or TTS quality.
+The app uses Whisper-large-v3 for active audio transcription, NLLB-200 distilled 600M for Chinese-to-English translation, and Edge TTS (`en-US-AriaNeural`) to synthesize English speech. The repository does not currently contain validated BLEU, chrF, COMET, human translation scores, a MOS/listener study, objective generated-speech quality scores, or a completed end-to-end benchmark for the app's transcription → translation → speech path. ASR CER does not measure translation or TTS quality.
 
 ## 6. Recompute the official-test ASR table
 
