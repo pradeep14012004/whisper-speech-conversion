@@ -823,7 +823,7 @@ def render_input_studio():
                 )
                 video_upload = video_candidates[video_index]
             else:
-                st.warning("No supported video files were found in the selected folder.")
+                st.info("No video found. Video is optional when using Whisper-large-v3.")
 
     with st.expander("Or choose individual audio and video files"):
         manual_audio = st.file_uploader(
@@ -832,7 +832,7 @@ def render_input_studio():
             key="manual_audio_upload",
         )
         manual_video = st.file_uploader(
-            "Browse for one video file",
+            "Browse for an optional video file",
             type=sorted(VIDEO_EXTENSIONS),
             key="manual_video_upload",
         )
@@ -855,10 +855,10 @@ def render_input_studio():
 
     section_title("04", "Run", "Transcribe · translate · speak")
     webcam_media = st.session_state.get("webcam_media")
-    run_ready = ((audio_upload is not None and video_upload is not None) or use_sample_files or webcam_media is not None)
+    run_ready = (audio_upload is not None or use_sample_files or webcam_media is not None)
     if st.button("Run complete pipeline", type="primary", disabled=not run_ready):
-        if webcam_media is None and not use_sample_files and (audio_upload is None or video_upload is None):
-            st.warning("Please choose both an audio file and a matching video file, or enable the bundled sample set.")
+        if webcam_media is None and not use_sample_files and audio_upload is None:
+            st.warning("Please choose an audio file or enable the bundled sample set. A video file is optional.")
             st.stop()
 
         stage_timing = {
@@ -896,7 +896,7 @@ def render_input_studio():
                         video_path = temp_dir / ("input_video" + Path(video_upload.name).suffix.lower())
                         video_path.write_bytes(video_upload.getvalue())
                 else:
-                    video_path = temp_dir / "input_video.mp4"
+                    video_path = None
                 audio_path.write_bytes(audio_upload.getvalue())
 
             try:
@@ -913,12 +913,15 @@ def render_input_studio():
                     ) = recognize_combined(audio_path, video_path)
                     stage_timing["original_av_inference"] = time.perf_counter() - start
 
-                st.subheader("Extracted video frames")
-                st.caption(f"OpenCV extracted {len(video_frames)} grayscale frames for visual preview. Whisper-large-v3 performs audio-only transcription.")
-                model_frame_cols = st.columns(4)
-                for i, frame in enumerate(video_frames):
-                    with model_frame_cols[i % 4]:
-                        st.image(frame, caption=f"Model frame {i + 1}", clamp=True, use_container_width=True)
+                if video_frames:
+                    st.subheader("Video frame preview")
+                    st.caption(f"OpenCV extracted {len(video_frames)} grayscale frames for visual preview. Whisper-large-v3 performs audio-only transcription.")
+                    model_frame_cols = st.columns(4)
+                    for i, frame in enumerate(video_frames):
+                        with model_frame_cols[i % 4]:
+                            st.image(frame, caption=f"Video frame {i + 1}", clamp=True, use_container_width=True)
+                else:
+                    st.caption("No video supplied. Whisper-large-v3 transcribed the audio directly.")
 
                 if fusion_error:
                     st.warning(f"Token-score fusion had an issue: {fusion_error}")
@@ -2071,7 +2074,11 @@ def recognize_combined(audio_path, video_path):
     input_features = inputs.input_features.to(DEVICE)
 
     # Keep frame extraction for the existing video-preview/UI pipeline.
-    frames = extract_video_frames(video_path)
+    frames = (
+        extract_video_frames(video_path)
+        if video_path is not None and Path(video_path).is_file()
+        else []
+    )
 
     with torch.inference_mode():
         tokens = whisper.generate(
