@@ -65,7 +65,9 @@ def _build_prompt(
 ) -> str:
     return (
         "You are a conservative Mandarin ASR correction assistant. "
-        "Your task is to correct obvious recognition errors using the supplied ASR hypotheses only. "
+        "Your task is to adjudicate and correct obvious Mandarin recognition errors using the supplied audio and visual ASR hypotheses. "
+        "Compare the Whisper audio transcript with the lip-reading transcript. Treat the audio transcript as the primary hypothesis; use lip reading as supporting evidence, especially where audio is masked or unclear. "
+        "Mandarin lip movements cannot reliably distinguish every homophone, so never accept a visual-only character solely because it seems contextually plausible. "
         "Do not translate Chinese into English. Do not rewrite for style. "
         "Do not invent missing words or infer meaning from context. "
         "Preserve the original spoken meaning, names, numbers and technical terms unless the evidence clearly shows a character error. "
