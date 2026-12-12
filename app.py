@@ -1516,9 +1516,11 @@ def render_recent_pages():
 
 ANALYSIS_CACHE_DIR = ROOT / ".analysis_cache"
 ANALYSIS_CACHE_DIR.mkdir(exist_ok=True)
-OLD_LORA_DIR = ROOT / "outputs" / "whisper_lora_small"
-NEW_LORA_DIR = ROOT / "outputs" / "whisper_lora_aishell6_2k"
-OLD_AV_CHECKPOINT = ROOT / "outputs" / "av_transcription_full.pt"
+
+# Primary ASR model. Whisper-large-v3 gave the strongest result in the
+# repository's saved official-test comparison (18.81% CER vs 40.45% for
+# Whisper-small + LoRA). Override with WHISPER_MODEL in the environment.
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "openai/whisper-large-v3")
 MAX_AUDIO_SECONDS = 120
 MAX_NEW_TOKENS = 128
 
@@ -1570,43 +1572,18 @@ class AVResidualAdapter(nn.Module):
 
 
 # -----------------------------------------------------------------------------
-# Load models
+# Load the full Whisper-large-v3 model for inference
 # -----------------------------------------------------------------------------
-@st.cache_resource(show_spinner="Loading original Whisper + AV adapter...")
-def load_original_av_models():
-    if not OLD_LORA_DIR.is_dir():
-        raise FileNotFoundError(f"Missing original LoRA adapter: {OLD_LORA_DIR}")
-    if not OLD_AV_CHECKPOINT.is_file():
-        raise FileNotFoundError(f"Missing original AV checkpoint: {OLD_AV_CHECKPOINT}")
-
-
-    processor = WhisperProcessor.from_pretrained(str(OLD_LORA_DIR))
-    base = WhisperForConditionalGeneration.from_pretrained("openai/whisper-small")
-    whisper = PeftModel.from_pretrained(base, str(OLD_LORA_DIR))
+@st.cache_resource(show_spinner="Loading Whisper-large-v3...")
+def load_whisper_large_model():
+    processor = WhisperProcessor.from_pretrained(WHISPER_MODEL)
+    whisper = WhisperForConditionalGeneration.from_pretrained(
+        WHISPER_MODEL,
+        torch_dtype=torch.float16 if DEVICE in {"cuda", "mps"} else torch.float32,
+        low_cpu_mem_usage=True,
+    )
     whisper = whisper.to(DEVICE).eval()
-
-
-    checkpoint = torch.load(OLD_AV_CHECKPOINT, map_location="cpu")
-    if "av_adapter" not in checkpoint:
-        raise KeyError(
-            f"The AV checkpoint has no 'av_adapter' key: {OLD_AV_CHECKPOINT}"
-        )
-    adapter = AVResidualAdapter(audio_dim=whisper.config.d_model)
-    adapter.load_state_dict(checkpoint["av_adapter"])
-    adapter = adapter.to(DEVICE).eval()
-    return processor, whisper, adapter
-
-
-@st.cache_resource(show_spinner="Loading new 2k fine-tuned Whisper LoRA...")
-def load_new_audio_model():
-    if not NEW_LORA_DIR.is_dir():
-        raise FileNotFoundError(f"Missing new 2k LoRA adapter: {NEW_LORA_DIR}")
-
-
-    processor = WhisperProcessor.from_pretrained(str(NEW_LORA_DIR))
-    base = WhisperForConditionalGeneration.from_pretrained("openai/whisper-small")
-    whisper = PeftModel.from_pretrained(base, str(NEW_LORA_DIR))
-    return processor, whisper.to(DEVICE).eval()
+    return processor, whisper
 
 
 # -----------------------------------------------------------------------------
@@ -2144,170 +2121,56 @@ def make_decoder_prefix(processor, model):
 
 
 # -----------------------------------------------------------------------------
-# Combined transcription: old LoRA + old AV adapter and new 2k audio LoRA
+# Transcription with the full Whisper-large-v3 model
 # -----------------------------------------------------------------------------
 def recognize_combined(audio_path, video_path):
-    """Fuse next-token distributions; fall back to a nonempty model transcript."""
-    old_processor, old_whisper, av_adapter = load_original_av_models()
-    new_processor, new_whisper = load_new_audio_model()
+    """Transcribe with Whisper-large-v3; keep the existing UI return contract.
 
-
-    # Both are Whisper-small checkpoints and should share the same vocabulary.
-
-    processor = old_processor
-
+    The legacy small-model LoRA and AV checkpoints are intentionally not loaded:
+    they were trained for Whisper-small and cannot be attached to large-v3.
+    """
+    processor, whisper = load_whisper_large_model()
 
     audio = load_audio_16k(audio_path)
-    input_features = processor(
+    inputs = processor(
         audio, sampling_rate=16000, return_tensors="pt"
-    ).input_features.to(DEVICE)
+    )
+    input_features = inputs.input_features.to(DEVICE)
 
-
+    # Keep frame extraction for the existing video-preview/UI pipeline.
     frames = extract_video_frames(video_path)
-    video = torch.as_tensor(
-        frames, dtype=torch.float32, device=DEVICE
-    ).unsqueeze(0)
-
 
     with torch.inference_mode():
-        old_audio_hidden = old_whisper.get_encoder()(
-            input_features=input_features
-        ).last_hidden_state
-        old_av_hidden = av_adapter(old_audio_hidden, video)
-        new_audio_hidden = new_whisper.get_encoder()(
-            input_features=input_features
-        ).last_hidden_state
-
-
-        # Always generate independent predictions first. They are safe fallbacks
-        # if the experimental fused decoder returns no readable text.
-        old_tokens = old_whisper.generate(
-            input_features=input_features,
-            encoder_outputs=BaseModelOutput(
-                last_hidden_state=old_av_hidden
-            ),
-            language="chinese",
-            task="transcribe",
-            max_new_tokens=MAX_NEW_TOKENS,
-            num_beams=1,
-        )
-        new_tokens = new_whisper.generate(
+        tokens = whisper.generate(
             input_features=input_features,
             language="chinese",
             task="transcribe",
             max_new_tokens=MAX_NEW_TOKENS,
-            num_beams=1,
+            num_beams=5,
+            no_repeat_ngram_size=3,
         )
 
-
-    old_text = old_processor.batch_decode(
-        old_tokens, skip_special_tokens=True
+    transcript = processor.batch_decode(
+        tokens, skip_special_tokens=True
     )[0].strip()
-    new_text = new_processor.batch_decode(
-        new_tokens, skip_special_tokens=True
-    )[0].strip()
-
-
-    fused_text = ""
-    fusion_error = None
-    try:
-        prefix_ids = make_decoder_prefix(processor, old_whisper)
-        decoder_ids = torch.tensor(
-            [prefix_ids], dtype=torch.long, device=DEVICE
-        )
-
-
-        eos_id = old_whisper.generation_config.eos_token_id
-        if eos_id is None:
-            eos_id = old_whisper.config.eos_token_id
-        if isinstance(eos_id, (tuple, list)):
-            eos_ids = {int(item) for item in eos_id}
-        elif eos_id is None:
-            eos_ids = set()
-        else:
-            eos_ids = {int(eos_id)}
-
-
-        generated_ids = []
-        # These are initial experimental weights, not validated optimums.
-        old_av_weight = 0.35
-        new_audio_weight = 0.65
-
-
-        with torch.inference_mode():
-            for _ in range(MAX_NEW_TOKENS):
-                old_logits = old_whisper(
-                    encoder_outputs=BaseModelOutput(
-                        last_hidden_state=old_av_hidden
-                    ),
-                    decoder_input_ids=decoder_ids,
-                    use_cache=False,
-                    return_dict=True,
-                ).logits[:, -1, :]
-
-
-                new_logits = new_whisper(
-                    encoder_outputs=BaseModelOutput(
-                        last_hidden_state=new_audio_hidden
-                    ),
-                    decoder_input_ids=decoder_ids,
-                    use_cache=False,
-                    return_dict=True,
-                ).logits[:, -1, :]
-
-
-                old_log_probs = torch.log_softmax(old_logits.float(), dim=-1)
-                new_log_probs = torch.log_softmax(new_logits.float(), dim=-1)
-                combined_log_probs = (
-                    old_av_weight * old_log_probs
-                    + new_audio_weight * new_log_probs
-                )
-                next_token = int(combined_log_probs.argmax(dim=-1).item())
-                if next_token in eos_ids:
-                    break
-
-
-                generated_ids.append(next_token)
-                next_tensor = torch.tensor(
-                    [[next_token]], dtype=torch.long, device=DEVICE
-                )
-                decoder_ids = torch.cat([decoder_ids, next_tensor], dim=1)
-
-
-        if generated_ids:
-            fused_text = processor.batch_decode(
-                [generated_ids], skip_special_tokens=True
-            )[0].strip()
-    except Exception as exc:
-        fusion_error = f"{type(exc).__name__}: {exc}"
-        print(f"[fusion] Decoder failed: {fusion_error}")
-
-
-    # Never fail the entire pipeline just because fusion is blank.
-    # Prefer fusion if it returned readable text; otherwise use the new LoRA,
-    # then the old AV path. This fallback is explicit in the UI below.
-    if fused_text:
-        final_text = fused_text
-        selected_path = "Fused token-level prediction"
-    elif new_text:
-        final_text = new_text
-        selected_path = "Fallback: new 2k LoRA audio-only prediction"
-    elif old_text:
-        final_text = old_text
-        selected_path = "Fallback: original LoRA + AV prediction"
-    else:
+    if not transcript:
         raise RuntimeError(
-            "All transcription outputs were empty. See terminal output for model details."
+            "Whisper-large-v3 returned an empty transcript. Check the audio input."
         )
 
+    print(f"[transcription] Whisper model = {WHISPER_MODEL}")
+    print(f"[transcription] large-v3 transcript = {transcript!r}")
 
-    print(f"[transcription] original AV = {old_text!r}")
-    print(f"[transcription] new audio LoRA = {new_text!r}")
-    print(f"[transcription] fused = {fused_text!r}")
-    print(f"[transcription] selected = {selected_path}; text = {final_text!r}")
-
-
-    return final_text, frames, old_text, new_text, fused_text, selected_path, fusion_error
+    # Compatibility placeholders retain the existing UI/state schema.
+    return (
+        transcript,
+        frames,
+        transcript,
+        "",
+        "",
+        "Whisper-large-v3",
+        None,
+    )
 
 
 def recognize_chinese(audio_path, video_path):
