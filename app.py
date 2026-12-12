@@ -1438,7 +1438,7 @@ def generate_experiment_pdf(run):
     c.drawString(1 * inch, 10.1 * inch, f"Experiment ID: {run['id']}")
     c.drawString(1 * inch, 9.9 * inch, f"Timestamp: {run['timestamp']}")
     c.drawString(1 * inch, 9.7 * inch, f"Audio file: {run['audio_name']}")
-    c.drawString(1 * inch, 9.5 * inch, f"Video file: {run['video_name']}")
+    c.drawString(1 * inch, 9.5 * inch, f"Video file: {run.get('video_name') or 'Not provided'}")
     c.setFont(cjk_font, 11)
     c.drawString(1 * inch, 9.1 * inch, f"Chinese transcript: {run['chinese'][:60]}")
     c.setFont("Helvetica", 11)
