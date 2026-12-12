@@ -942,7 +942,7 @@ def render_input_studio():
                         qwen3_status = "Qwen3 produced a valid correction and it was used as the final Mandarin transcript."
                     else:
                         final_mandarin_text = original_chinese
-                        qwen3_status = "Qwen3 returned no safe correction (or Ollama is unavailable); the original fused transcript was retained."
+                        qwen3_status = "Qwen3 returned no safe correction (or Ollama is unavailable); the original Whisper-large-v3 transcript was retained."
 
                     if qwen3_explanation:
                         st.info(f"Qwen3 explanation: {qwen3_explanation}")
@@ -1511,7 +1511,7 @@ ANALYSIS_CACHE_DIR.mkdir(exist_ok=True)
 # Active ASR model. Override with WHISPER_MODEL when testing another checkpoint.
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "openai/whisper-large-v3")
 MAX_AUDIO_SECONDS = 120
-MAX_NEW_TOKENS = 448
+MAX_NEW_TOKENS = 420
 
 
 if torch.cuda.is_available():
@@ -2112,7 +2112,6 @@ def recognize_combined(audio_path, video_path):
                 task="transcribe",
                 max_new_tokens=MAX_NEW_TOKENS,
                 num_beams=5,
-                no_repeat_ngram_size=3,
             )
             chunk_text = processor.batch_decode(
                 tokens, skip_special_tokens=True
