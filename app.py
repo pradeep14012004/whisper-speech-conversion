@@ -489,7 +489,7 @@ def render_pipeline_flow(metrics):
 
 def render_footer():
     st.markdown(
-        "<div class='foot'>Whisper AV Studio · Whisper-small + LoRA + AV residual adapter · NLLB-200 · Edge TTS</div>",
+        "<div class='foot'>Whisper Studio · Whisper-large-v3 · NLLB-200 · Edge TTS</div>",
         unsafe_allow_html=True,
     )
 
@@ -725,10 +725,10 @@ def render_dashboard():
 def render_input_studio():
     page_hero(
         "Input studio",
-        "Bring your audio and video,",
+        "Bring your audio,",
         "we do the rest.",
-        "Upload a matching audio/video pair or capture live from your webcam, preview the frames "
-        "the model sees, then run transcription, translation and speech synthesis in one click.",
+        "Upload an audio file, optionally add a video for preview, then run Whisper-large-v3 "
+        "transcription, English translation and speech synthesis in one click.",
         chips=[f"Device <b>{esc(DEVICE.upper())}</b>", f"Max audio <b>{MAX_AUDIO_SECONDS}s</b>", "Formats <b>wav · mp3 · mp4 · mov</b>"],
     )
 
@@ -744,13 +744,13 @@ def render_input_studio():
         )
         use_sample_files = st.checkbox("Use bundled project sample files", value=False)
     else:
-        st.caption("No bundled sample pair found; browse for audio and video files below.")
+        st.caption("No bundled sample pair found; browse for an audio file below. Video is optional.")
 
     section_title("02", "Media files", "Pick a folder or individual files")
     st.write(
         "Choose a folder to upload all file types from it, including files inside "
         "its subfolders. The full relative path of each uploaded file is listed below. "
-        "Then select one audio file and its matching video for the transcription pipeline."
+        "Then select one audio file. You may also add a matching video for preview; it is not required for transcription."
     )
 
     AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
@@ -816,7 +816,7 @@ def render_input_studio():
         with selection_col2:
             if video_candidates:
                 video_index = st.selectbox(
-                    "Choose matching video file",
+                    "Choose optional video file",
                     options=list(range(len(video_candidates))),
                     format_func=lambda i: video_candidates[i].name,
                     key="folder_video_choice",
@@ -825,7 +825,7 @@ def render_input_studio():
             else:
                 st.info("No video found. Video is optional when using Whisper-large-v3.")
 
-    with st.expander("Or choose individual audio and video files"):
+    with st.expander("Or choose individual audio and optional video files"):
         manual_audio = st.file_uploader(
             "Browse for one audio file",
             type=sorted(AUDIO_EXTENSIONS),
@@ -883,8 +883,8 @@ def render_input_studio():
                 video_path = DEFAULT_SAMPLE_VIDEO
                 st.session_state["analysis_original_audio_path"] = str(audio_path)
             else:
-                if audio_upload is None or video_upload is None:
-                    st.warning("A valid audio and video input pair is required before running the pipeline.")
+                if audio_upload is None:
+                    st.warning("An audio file is required. Video is optional for Whisper-large-v3.")
                     st.stop()
                 audio_path = temp_dir / ("input_audio" + Path(audio_upload.name).suffix.lower())
                 st.session_state["analysis_original_audio_path"] = str(persist_uploaded_media(audio_upload, "original_audio"))
@@ -926,7 +926,7 @@ def render_input_studio():
                 if fusion_error:
                     st.warning(f"Token-score fusion had an issue: {fusion_error}")
 
-                base_chinese = (local_selected or original_av_text or new_2k_text or fused_text or "").strip()
+                base_chinese = (local_selected or "").strip()
                 original_chinese = base_chinese
                 corrected_chinese = base_chinese
                 final_mandarin_text = base_chinese
@@ -937,10 +937,10 @@ def render_input_studio():
                 if base_chinese:
                     with st.spinner("Applying conservative Qwen3 Mandarin correction..."):
                         original_chinese, corrected_chinese, qwen3_explanation, qwen3_uncertain = correct_mandarin_transcription_with_metadata(
-                            fused_transcript=fused_text or base_chinese,
-                            audio_transcript=new_2k_text or None,
-                            av_transcript=original_av_text or None,
-                            large_v3_transcript=None,
+                            fused_transcript=base_chinese,
+                            audio_transcript=None,
+                            av_transcript=None,
+                            large_v3_transcript=base_chinese,
                             confidence=None,
                         )
 
@@ -1209,7 +1209,7 @@ def render_performance_analytics():
     page_header("Performance Analytics", "Stage-by-stage runtime and memory footprint", "📈")
     metrics = st.session_state.get("last_stage_metrics", {})
     active = [
-        ("Dual-LoRA ASR + fusion", metrics.get("original_av_inference")),
+        ("Whisper-large-v3 inference", metrics.get("original_av_inference")),
         ("Translation", metrics.get("translation")),
         ("Speech generation", metrics.get("speech_generation")),
         ("Total pipeline", metrics.get("total_pipeline")),
@@ -1517,7 +1517,7 @@ ANALYSIS_CACHE_DIR.mkdir(exist_ok=True)
 
 # Primary ASR model. Whisper-large-v3 gave the strongest result in the
 # repository's saved official-test comparison (18.81% CER vs 40.45% for
-# Whisper-small + LoRA). Override with WHISPER_MODEL in the environment.
+# Whisper-large-v3 gave the strongest result in the saved official-test comparison. Override with WHISPER_MODEL.
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "openai/whisper-large-v3")
 MAX_AUDIO_SECONDS = 120
 MAX_NEW_TOKENS = 128
