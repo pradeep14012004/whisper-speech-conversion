@@ -6,24 +6,33 @@ The active Streamlit app in `app.py` transcribes whispered Mandarin audio with *
 
 Video is optional and is used only for frame preview. The active ASR path is audio-only. The application does not restore normal-sounding Chinese from whispers and does not clone or preserve the original speaker's voice.
 
-## 2. Active data flow
+## 2. Active audio-visual data flow
 
-```mermaid
+\`\`\`mermaid
 flowchart TD
-    A["Chinese audio upload"] --> B["Mono mix + resample to 16 kHz"]
-    B --> C["Overlapping 30-second windows"]
-    C --> D["OpenAI Whisper-large-v3"]
-    D --> E["Mandarin transcript"]
-    E --> F["Optional conservative Qwen3 correction"]
-    F --> G["NLLB-200 Chinese → English"]
-    G --> H["Edge TTS · en-US-AriaNeural"]
-    H --> I["English MP3"]
-    V["Optional matching video"] --> P["OpenCV frame preview only"]
-```
+    A["Synchronized Mandarin audio + video"] --> B["Audio preprocessing: mono, 16 kHz"]
+    A --> C["Video face tracking and landmark alignment"]
+    B --> D["Whisper-large-v3"]
+    C --> E["CMLR visual-only lip-reading model"]
+    D --> F["Audio transcript"]
+    E --> G["Visual transcript"]
+    F --> H["Qwen3 conservative cross-modal adjudication"]
+    G --> H
+    H --> I["Final Mandarin transcript"]
+    I --> J["NLLB-200 Chinese → English"]
+    J --> K["Edge TTS English speech"]
+    L["Audio-only input"] --> B
+    M["CMLR not configured / visual failure"] -. "safe fallback" .-> F
+\`\`\`
 
-The app accepts audio clips up to 120 seconds, converts them to mono 16 kHz, and transcribes them using sequential 30-second windows with a 5-second overlap. The overlapping text is merged at segment boundaries. Model generation uses Mandarin transcription, beam search (`num_beams=5`) and up to 420 new tokens per window.
+The audio branch accepts clips up to 120 seconds, converts them to mono 16 kHz and transcribes them using sequential 30-second windows with a 5-second overlap. Whisper-large-v3 uses Mandarin transcription, beam search (\`num_beams=5\`) and up to 420 new tokens per window.
 
-The optional video is decoded by OpenCV and sampled for preview; those frames are not fed into the active Whisper-large-v3 model.
+When a synchronized video is supplied, the optional visual branch invokes the upstream [Visual Speech Recognition for Multiple Languages](https://github.com/mpc001/Visual_Speech_Recognition_for_Multiple_Languages) CMLR visual-only inference pipeline in a separate Python environment. That pipeline performs face tracking, landmark alignment and mouth-region extraction before visual decoding. It uses the upstream \`configs/CMLR_V_WER8.0.ini\` configuration.
+
+The app displays the Whisper and CMLR hypotheses separately. The existing Qwen3 correction module receives the Whisper transcript as its primary hypothesis and the CMLR transcript as supporting evidence. It is instructed not to infer visually ambiguous Mandarin homophones from context. If CMLR is unavailable or Qwen3 cannot safely correct the audio transcript, the Whisper transcript is retained.
+
+This is **text-level fusion of two independent recognition hypotheses**, not a jointly trained audio-visual neural network. The optional video is not passed to Whisper-large-v3 itself. Audio-only uploads remain supported.
+
 
 ## 3. Models and components
 
@@ -32,7 +41,8 @@ The optional video is decoded by OpenCV and sampled for preview; those frames ar
 | **Active ASR** | `openai/whisper-large-v3` | Full Mandarin audio transcription |
 | ASR library | Hugging Face Transformers | Whisper processor and conditional generation model |
 | Model override | `WHISPER_MODEL` | Optional model identifier override; defaults to large-v3 |
-| Optional correction | Ollama `qwen3:4b` | Conservative Mandarin transcript correction |
+| Visual lip reading | Upstream Auto-AVSR CMLR visual-only model | Face tracking, aligned mouth crops and Mandarin visual transcript; optional separate environment |
+| Cross-modal adjudication | Ollama `qwen3:4b` | Conservative comparison of Whisper audio and CMLR visual hypotheses |
 | Translation | `facebook/nllb-200-distilled-600M` | Chinese-to-English translation |
 | Speech generation | Edge TTS `en-US-AriaNeural` | Synthesizes English speech |
 | Video preview | OpenCV | Optional video decoding and frame display |
@@ -79,3 +89,14 @@ The interactive large-v3 app does not require the old training data or adapters.
 The repository records an official-test comparison over 3,289 clips: Whisper-small base CER 42.27%, Whisper-small plus project LoRA CER 40.45%, and Whisper-large-v3 CER 18.81%. These are saved historical predictions and do not guarantee the same performance on new input recordings.
 
 Historical AV pilot scores refer to a separate checkpoint and incomplete visual coverage. They must not be attributed to the active Whisper-large-v3 app. Translation and generated speech have not been quantitatively evaluated in the committed results.
+
+
+## 8. CMLR setup, limitations and licensing
+
+The visual branch requires a separate checkout and Python 3.8 environment following the upstream instructions. Download the CMLR Visual-only checkpoint (about 195 MB) and Chinese language model (about 187 MB) from the upstream model zoo. The app checks for the expected files before invoking the visual recognizer. Configure \`AUTOAVSR_ROOT\` and \`AUTOAVSR_PYTHON\`; see the top-level README for exact commands.
+
+The upstream CMLR visual model reports 8.0% CER on its own benchmark. This is not a measured result on this project's recordings. Evaluate audio-only CER, visual-only CER and fused CER separately on held-out synchronized recordings before claiming an improvement.
+
+Mandarin lip movements cannot uniquely identify every phoneme or homophone. Visual output is supporting evidence and can be unreliable with occlusion, low frame rate, poor lighting, off-camera speech, dubbing, multiple visible speakers or audio/video desynchronization.
+
+The upstream repository license states research/benchmarking restrictions and additional content restrictions. Review its license and model/dataset terms before use; do not assume commercial-use rights.
