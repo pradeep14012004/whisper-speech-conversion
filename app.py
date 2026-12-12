@@ -473,8 +473,8 @@ def render_pipeline_flow(metrics):
 
     steps = [
         ("🎞️", "Capture", "Audio + video input", metrics.get("total_pipeline") is not None, "—"),
-        ("🧠", "Dual LoRA ASR", "AV adapter + 2k audio LoRA", t("original_av_inference"), t("original_av_inference")),
-        ("🔀", "Token fusion", "Log-prob blend of both decoders", metrics.get("original_av_inference") is not None, "—"),
+        ("🧠", "Whisper-large-v3", "Direct Mandarin speech recognition", t("original_av_inference"), t("original_av_inference")),
+        ("🔀", "Transcript selection", "Large-v3 output passed to translation", metrics.get("original_av_inference") is not None, "—"),
         ("🌐", "Translate", "NLLB-200 600M → English", t("translation"), t("translation")),
         ("🔊", "Speech", "Edge TTS · en-US-Aria", t("speech_generation"), t("speech_generation")),
     ]
@@ -668,8 +668,8 @@ def render_dashboard():
         "Research dashboard",
         "Audio-visual speech,",
         "decoded and translated.",
-        "Whisper-small with LoRA and an AV residual adapter transcribes Mandarin, "
-        "then translates it to English and speaks it back — all from one workspace.",
+        "Whisper-large-v3 transcribes Mandarin directly from audio, then the app "
+        "translates the transcript to English and generates speech in one workspace.",
         chips=[f"Device <b>{esc(device.upper())}</b>", f"Runs <b>{total_runs}</b>", "Translator <b>NLLB-200 600M</b>", "TTS <b>Edge Aria</b>"],
     )
 
@@ -903,7 +903,7 @@ def render_input_studio():
                 audio_path.write_bytes(audio_upload.getvalue())
 
             try:
-                with st.spinner("Step 1/3: Running original AV LoRA, new 2k audio LoRA, and local fusion..."):
+                with st.spinner("Step 1/3: Transcribing audio with Whisper-large-v3..."):
                     start = time.perf_counter()
                     (
                         local_selected,
@@ -916,8 +916,8 @@ def render_input_studio():
                     ) = recognize_combined(audio_path, video_path)
                     stage_timing["original_av_inference"] = time.perf_counter() - start
 
-                st.subheader("Extracted frames used by the model")
-                st.caption(f"OpenCV extracted {len(video_frames)} grayscale frames for model input.")
+                st.subheader("Extracted video frames")
+                st.caption(f"OpenCV extracted {len(video_frames)} grayscale frames for visual preview. Whisper-large-v3 performs audio-only transcription.")
                 model_frame_cols = st.columns(4)
                 for i, frame in enumerate(video_frames):
                     with model_frame_cols[i % 4]:
@@ -1157,9 +1157,7 @@ def render_recognition_studio():
         return
     st.subheader("Model comparison")
     predictions = {
-        "Original Whisper + AV adapter": current.get("original_av_text") or "N/A",
-        "New 2K LoRA": current.get("new_lora_text") or "N/A",
-        "Experimental fusion": current.get("fused_text") or "N/A",
+        "Whisper-large-v3": current.get("original_av_text") or current.get("chinese") or "N/A",
     }
     for name, value in predictions.items():
         st.markdown(f"**{name}:** {value}")
@@ -1229,12 +1227,12 @@ def render_performance_analytics():
 def render_about():
     page_header("About the Project", "A research interface for audio-visual speech recognition and translation", "💡")
     st.markdown(
-        "Whisper AV Studio keeps the existing Whisper-small + LoRA + AV-residual architecture "
-        "and wraps it in a dashboard for analysis, comparison and experiment tracking."
+        "Whisper AV Studio uses OpenAI Whisper-large-v3 for its active Mandarin audio transcription path, "
+        "with translation, speech generation, media preview, analysis and experiment tracking."
     )
     cards = [
-        ("🧠", "Dual LoRA recognition", "An original Whisper-small LoRA with a visual residual adapter runs alongside a new 2k-sample audio LoRA."),
-        ("🔀", "Token-level fusion", "Next-token log-probabilities from both decoders are blended (0.35 AV / 0.65 audio) with automatic fallbacks."),
+        ("🧠", "Whisper-large-v3 recognition", "The active app loads the full openai/whisper-large-v3 checkpoint for Mandarin audio transcription using beam search."),
+        ("🎞️", "Video preview", "OpenCV extracts representative video frames for inspection; they are not fed into the active large-v3 ASR model."),
         ("✍️", "Optional Qwen3 correction", "A conservative local Qwen3:4B pass via Ollama can fix the Mandarin transcript before translation."),
         ("🌐", "NLLB-200 translation", "The final Mandarin transcript is translated to English with the local NLLB-200 600M model."),
         ("🔊", "Neural speech", "English audio is generated with Edge TTS (en-US-AriaNeural) and can be downloaded as MP3."),
