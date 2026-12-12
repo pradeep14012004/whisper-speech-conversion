@@ -102,6 +102,7 @@ from transformers import (
 )
 from modules.mandarin_translator import translate_mandarin_to_english
 from modules.qwen3_corrector import correct_mandarin_transcription_with_metadata
+from modules.avsr_integration import transcribe_cmlr_video
 
 
 # -----------------------------------------------------------------------------
@@ -725,8 +726,8 @@ def render_input_studio():
         "Input studio",
         "Bring your audio,",
         "we do the rest.",
-        "Upload an audio file, optionally add a video for preview, then run Whisper-large-v3 "
-        "transcription, English translation and speech synthesis in one click.",
+        "Upload synchronized Mandarin audio and video to combine Whisper-large-v3 with CMLR lip reading, "
+        "then fuse both hypotheses before translation and speech synthesis.",
         chips=[f"Device <b>{esc(DEVICE.upper())}</b>", f"Max audio <b>{MAX_AUDIO_SECONDS}s</b>", "Formats <b>wav · mp3 · mp4 · mov</b>"],
     )
 
@@ -748,7 +749,7 @@ def render_input_studio():
     st.write(
         "Choose a folder to upload all file types from it, including files inside "
         "its subfolders. The full relative path of each uploaded file is listed below. "
-        "Then select one audio file. You may also add a matching video for preview; it is not required for transcription."
+        "Choose a synchronized Mandarin audio/video pair for full audio-visual recognition. Audio-only input remains supported and falls back to Whisper-large-v3."
     )
 
     AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
@@ -902,7 +903,7 @@ def render_input_studio():
                         local_selected,
                         video_frames,
                         original_av_text,
-                        new_2k_text,
+                        lip_reading_text,
                         fused_text,
                         selected_path,
                         fusion_error,
@@ -911,15 +912,25 @@ def render_input_studio():
 
                 if video_frames:
                     st.subheader("Video frame preview")
-                    st.caption(f"OpenCV extracted {len(video_frames)} grayscale frames for visual preview. Whisper-large-v3 performs audio-only transcription.")
+                    st.caption(f"OpenCV extracted {len(video_frames)} preview frames. CMLR separately detects the face and extracts aligned mouth regions for lip reading.")
                     model_frame_cols = st.columns(4)
                     for i, frame in enumerate(video_frames):
                         with model_frame_cols[i % 4]:
                             st.image(frame, caption=f"Video frame {i + 1}", clamp=True, use_container_width=True)
                 else:
-                    st.caption("No video supplied. Whisper-large-v3 transcribed the audio directly.")
+                    st.caption("No video supplied. The pipeline used Whisper-large-v3 audio-only recognition.")
 
                 base_chinese = (local_selected or "").strip()
+                if lip_reading_text:
+                    st.subheader("Recognition candidates")
+                    candidate_audio, candidate_visual = st.columns(2)
+                    with candidate_audio:
+                        transcript_card("Whisper-large-v3 · audio", base_chinese, "zh")
+                    with candidate_visual:
+                        transcript_card("CMLR · lip reading", lip_reading_text, "zh")
+                    st.caption("Both hypotheses are passed to Qwen3 for conservative cross-modal adjudication. If Qwen3 is unavailable, the Whisper transcript is retained.")
+                elif video_path is not None and fusion_error:
+                    st.warning(f"Lip-reading branch unavailable: {fusion_error}")
                 original_chinese = base_chinese
                 corrected_chinese = base_chinese
                 final_mandarin_text = base_chinese
@@ -932,7 +943,7 @@ def render_input_studio():
                         original_chinese, corrected_chinese, qwen3_explanation, qwen3_uncertain = correct_mandarin_transcription_with_metadata(
                             fused_transcript=base_chinese,
                             audio_transcript=None,
-                            av_transcript=None,
+                            av_transcript=lip_reading_text or None,
                             large_v3_transcript=base_chinese,
                             confidence=None,
                         )
@@ -999,8 +1010,9 @@ def render_input_studio():
                     "video_name": Path(video_path.name).name if video_path is not None else None,
                     "chinese": final_mandarin_text,
                     "original_av_text": original_av_text,
-                    "new_lora_text": new_2k_text,
+                    "lip_reading_text": lip_reading_text,
                     "fused_text": fused_text,
+                    "lip_reading_status": fusion_error,
                     "english": english,
                     "speech_bytes": speech,
                     "frame_count": len(video_frames),
@@ -1012,7 +1024,7 @@ def render_input_studio():
                 }
                 st.session_state["current_output"] = current_output
                 st.session_state["history_log"].append(current_output)
-                st.success("Pipeline completed. Review transcript candidates if the models disagree.")
+                st.success("Audio-visual pipeline completed. Review both recognition candidates and the fused transcript.")
             except Exception as exc:
                 st.error(f"Pipeline failed: {type(exc).__name__}: {exc}")
                 st.exception(exc)
@@ -2073,22 +2085,15 @@ def merge_transcript_chunks(transcripts, min_overlap=3, max_overlap=120):
 
 
 def recognize_combined(audio_path, video_path):
-    """Transcribe the full audio with Whisper-large-v3 in overlapping 30s windows.
-
-    The legacy small-model LoRA and AV checkpoints are intentionally not loaded:
-    they were trained for Whisper-small and cannot be attached to large-v3.
-    """
+    """Run Whisper-large-v3 and, when configured, the CMLR visual lip reader."""
     processor, whisper = load_whisper_large_model()
     audio = load_audio_16k(audio_path)
 
-    # Whisper's standard encoder window is 30 seconds. Five-second overlap
-    # preserves context at boundaries; exact duplicate text is merged below.
     sample_rate = 16000
     window_samples = 30 * sample_rate
     hop_samples = 25 * sample_rate
     transcript_chunks = []
 
-    # Keep frame extraction for the existing video-preview/UI pipeline.
     frames = (
         extract_video_frames(video_path)
         if video_path is not None and Path(video_path).is_file()
@@ -2121,27 +2126,39 @@ def recognize_combined(audio_path, video_path):
             if start + window_samples >= len(audio):
                 break
 
-    transcript = merge_transcript_chunks(transcript_chunks)
-    if not transcript:
+    audio_transcript = merge_transcript_chunks(transcript_chunks)
+    if not audio_transcript:
         raise RuntimeError(
             "Whisper-large-v3 returned an empty transcript. Check the audio input."
         )
 
+    lip_reading_text = ""
+    lip_reading_status = "No video supplied; CMLR lip reading was skipped."
+    if video_path is not None:
+        lip_started = time.perf_counter()
+        lip_reading_text, lip_reading_status = transcribe_cmlr_video(video_path)
+        print(
+            f"[lip-reading] elapsed={time.perf_counter() - lip_started:.2f}s "
+            f"status={lip_reading_status!r}"
+        )
+        if lip_reading_text:
+            print(f"[lip-reading] CMLR transcript = {lip_reading_text!r}")
+
     print(f"[transcription] Whisper model = {WHISPER_MODEL}")
     print(f"[transcription] processed {len(transcript_chunks)} audio chunk(s)")
-    print(f"[transcription] large-v3 transcript = {transcript!r}")
+    print(f"[transcription] Whisper transcript = {audio_transcript!r}")
 
-    # Compatibility placeholders retain the existing UI/state schema.
+    # Qwen3 receives both hypotheses and adjudicates conservatively in the UI.
+    # If it is unavailable, the UI safely retains this audio transcript.
     return (
-        transcript,
+        audio_transcript,
         frames,
-        transcript,
-        "",
-        "",
-        "Whisper-large-v3",
-        None,
+        audio_transcript,
+        lip_reading_text,
+        audio_transcript,
+        "Whisper-large-v3 + CMLR + Qwen3" if lip_reading_text else "Whisper-large-v3 (audio fallback)",
+        lip_reading_status,
     )
-
 
 def recognize_chinese(audio_path, video_path):
     """Compatibility wrapper for the existing app pipeline."""
