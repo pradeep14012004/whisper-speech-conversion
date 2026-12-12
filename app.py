@@ -1024,7 +1024,7 @@ def render_input_studio():
         with col_out_title:
             st.subheader(f"Pipeline Output — Run #{current['id']}")
             st.caption(
-                f"Generated at {current['timestamp']} | Audio: `{current['audio_name']}` | Video: `{current['video_name']}`"
+                f"Generated at {current['timestamp']} | Audio: `{current['audio_name']}` | Video: `{current['video_name'] or 'Not provided'}`"
             )
         with col_clear:
             if st.button("🗑️ Clear Output", key="btn_clear_current"):
@@ -1057,7 +1057,7 @@ def render_input_studio():
                     st.session_state["current_output"] = None
                     st.rerun()
             for item in reversed(history):
-                st.markdown(f"**Run #{item['id']}** ({item['timestamp']}) — Audio: `{item['audio_name']}` | Video: `{item['video_name']}`")
+                st.markdown(f"**Run #{item['id']}** ({item['timestamp']}) — Audio: `{item['audio_name']}` | Video: `{item.get('video_name') or 'Not provided'}`")
                 c1, c2 = st.columns(2)
                 with c1:
                     st.markdown("**Chinese:**")
@@ -1508,12 +1508,10 @@ def render_recent_pages():
 ANALYSIS_CACHE_DIR = ROOT / ".analysis_cache"
 ANALYSIS_CACHE_DIR.mkdir(exist_ok=True)
 
-# Primary ASR model. Whisper-large-v3 gave the strongest result in the
-# repository's saved official-test comparison (18.81% CER vs 40.45% for
-# Whisper-large-v3 gave the strongest result in the saved official-test comparison. Override with WHISPER_MODEL.
+# Active ASR model. Override with WHISPER_MODEL when testing another checkpoint.
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "openai/whisper-large-v3")
 MAX_AUDIO_SECONDS = 120
-MAX_NEW_TOKENS = 128
+MAX_NEW_TOKENS = 448
 
 
 if torch.cuda.is_available():
@@ -1534,6 +1532,7 @@ def load_whisper_large_model():
         WHISPER_MODEL,
         torch_dtype=torch.float16 if DEVICE in {"cuda", "mps"} else torch.float32,
         low_cpu_mem_usage=True,
+        use_safetensors=True,
     )
     whisper = whisper.to(DEVICE).eval()
     return processor, whisper
@@ -2104,7 +2103,9 @@ def recognize_combined(audio_path, video_path):
             inputs = processor(
                 chunk, sampling_rate=sample_rate, return_tensors="pt"
             )
-            input_features = inputs.input_features.to(DEVICE)
+            input_features = inputs.input_features.to(
+                device=DEVICE, dtype=whisper.dtype
+            )
             tokens = whisper.generate(
                 input_features=input_features,
                 language="chinese",
