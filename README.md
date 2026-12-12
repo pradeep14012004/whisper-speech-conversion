@@ -146,6 +146,75 @@ Typical workflow:
 
 The app automatically selects CUDA, Apple MPS or CPU. Whisper-large-v3 is substantially larger and more memory-intensive than Whisper-small. A GPU or Apple Silicon device with adequate available memory is recommended; CPU inference may be slow. On a 16 GB Apple Silicon machine, close other memory-heavy applications before loading the model.
 
+## Mandarin audio-visual lip reading (CMLR)
+
+When a synchronized Mandarin video is supplied, the application now runs two independent recognition branches:
+
+1. **Audio:** Whisper-large-v3 transcribes the uploaded audio.
+2. **Visual:** the CMLR visual-only recognizer from [Visual Speech Recognition for Multiple Languages](https://github.com/mpc001/Visual_Speech_Recognition_for_Multiple_Languages) detects/tracks the face, aligns landmarks and extracts mouth-region sequences before decoding Mandarin lip movements.
+3. **Fusion:** both hypotheses are displayed and passed to the existing conservative Qwen3 correction module. The audio transcript remains the fallback when the visual model is unavailable or Qwen3 cannot safely adjudicate.
+4. **Downstream:** the selected Mandarin transcript is translated with NLLB-200 and synthesized with Edge TTS.
+
+The visual model is **optional**. Audio-only uploads continue to work. Lip reading is not a perfect recovery of speech: Mandarin contains many visually indistinguishable sounds and homophones, so the visual transcript is supporting evidence rather than an unquestionable replacement for audio.
+
+### CMLR model setup
+
+The upstream project uses a separate Python 3.8 environment and has its own dependencies. Keep it separate from the main Whisper environment to avoid dependency conflicts.
+
+Clone the upstream repository:
+
+\`\`\`bash
+git clone https://github.com/mpc001/Visual_Speech_Recognition_for_Multiple_Languages.git pretrained_AVSR/Visual_Speech_Recognition_for_Multiple_Languages
+\`\`\`
+
+Create the upstream environment and install its dependencies following the upstream instructions:
+
+\`\`\`bash
+conda create -y -n autoavsr python=3.8
+conda activate autoavsr
+# Install a compatible PyTorch/torchvision/torchaudio build for your machine.
+cd pretrained_AVSR/Visual_Speech_Recognition_for_Multiple_Languages
+python -m pip install -r requirements.txt
+conda install -c conda-forge ffmpeg
+python -m pip install mediapipe
+\`\`\`
+
+Download the **CMLR Visual-only** model (about 195 MB) and **CMLR Chinese language model** (about 187 MB) from the upstream [model zoo](https://github.com/mpc001/Visual_Speech_Recognition_for_Multiple_Languages#model-zoo). Extract the contents into the paths expected by \`configs/CMLR_V_WER8.0.ini\`:
+
+\`\`\`text
+benchmarks/CMLR/models/CMLR_V_WER8.0/model.pth
+benchmarks/CMLR/models/CMLR_V_WER8.0/model.json
+benchmarks/CMLR/language_models/lm_zh/model.pth
+benchmarks/CMLR/language_models/lm_zh/model.json
+\`\`\`
+
+Run the main Streamlit app from the project root using the main environment. Point it to the upstream checkout and the separate Auto-AVSR Python interpreter:
+
+macOS/Linux:
+
+\`\`\`bash
+export AUTOAVSR_ROOT="$PWD/pretrained_AVSR/Visual_Speech_Recognition_for_Multiple_Languages"
+export AUTOAVSR_PYTHON="$CONDA_PREFIX/bin/python"
+\`\`\`
+
+Set \`AUTOAVSR_PYTHON\` to the Python executable in the \`autoavsr\` environment (for example, \`$HOME/miniconda3/envs/autoavsr/bin/python\`). If you launch the main app from a different shell, set the full path explicitly. The app calls the upstream \`infer.py\` as a subprocess.
+
+The app also supports:
+- \`AUTOAVSR_ROOT\`: upstream Auto-AVSR checkout directory.
+- \`AUTOAVSR_PYTHON\`: Python interpreter containing upstream dependencies.
+- \`AUTOAVSR_CMLR_CONFIG\`: optional absolute path to a compatible CMLR config; defaults to \`configs/CMLR_V_WER8.0.ini\` under the checkout.
+
+The CMLR upstream repository documents a research/benchmarking-only license and additional restrictions on the use of its supplied content. Review the upstream [license](https://github.com/mpc001/Visual_Speech_Recognition_for_Multiple_Languages/blob/master/LICENSE) and model/dataset terms before use. Do not use this integration for commercial deployment without obtaining the necessary permissions.
+
+### AVSR limitations and evaluation
+
+- The upstream CMLR visual model reports 8.0% CER on its CMLR benchmark. This is not a result measured on this project's recordings.
+- The CMLR model is visual-only; it does not provide a jointly trained Whisper-large-v3 + CMLR multimodal neural model. This project combines the independent hypotheses through conservative text-level Qwen3 adjudication.
+- Audio and video should show the same speaker and be synchronized. A different speaker, dubbing, off-camera speech, poor lighting, face occlusion, low frame rate or large audio/video offset can make lip reading unreliable.
+- Mouth movements cannot reliably distinguish every Mandarin phoneme or homophone. The audio transcript is retained when visual evidence is absent or uncertain.
+- The visual branch requires the upstream checkout, model and language-model files, MediaPipe and a compatible separate Python environment. If setup is incomplete, the app reports the reason and continues with Whisper-large-v3.
+- Validate on held-out, consented recordings with reference transcripts. Report audio-only CER, visual-only CER and fused CER separately before claiming that fusion improves accuracy.
+
 ## Training and evaluation
 
 The repository retains its previous Whisper-small research workflow. Those scripts are not part of the active large-v3 inference path and require the corresponding datasets, manifests, adapters and checkpoints.
