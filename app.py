@@ -40,8 +40,6 @@ import soundfile as sf
 import streamlit as st
 from scipy import signal
 import torch
-import torch.nn as nn
-from peft import PeftModel
 try:
     from reportlab.lib.pagesizes import letter
     from reportlab.lib.units import inch
@@ -102,7 +100,6 @@ from transformers import (
     WhisperProcessor,
     WhisperForConditionalGeneration,
 )
-from transformers.modeling_outputs import BaseModelOutput
 from modules.mandarin_translator import translate_mandarin_to_english
 from modules.qwen3_corrector import correct_mandarin_transcription_with_metadata
 
@@ -1532,44 +1529,6 @@ else:
 
 
 # -----------------------------------------------------------------------------
-# Original AV adapter architecture: must match the saved checkpoint.
-# -----------------------------------------------------------------------------
-class AVResidualAdapter(nn.Module):
-    def __init__(self, audio_dim=768, hidden_dim=256, video_dim=128):
-        super().__init__()
-        self.audio_proj = nn.Linear(audio_dim, hidden_dim)
-        self.video_encoder = nn.Sequential(
-            nn.Conv2d(1, 16, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.AdaptiveAvgPool2d((4, 4)),
-            nn.Flatten(start_dim=1),
-            nn.Linear(256, video_dim),
-            nn.ReLU(),
-        )
-        self.video_proj = nn.Linear(video_dim, hidden_dim)
-        self.cross_attention = nn.MultiheadAttention(
-            hidden_dim, 4, batch_first=True
-        )
-        self.out_proj = nn.Linear(hidden_dim, audio_dim)
-        self.gate = nn.Parameter(torch.tensor(0.1))
-
-
-    def forward(self, audio_hidden, video):
-        audio_q = self.audio_proj(audio_hidden)
-        batch, frames, height, width = video.shape
-        video_features = self.video_encoder(
-            video.reshape(batch * frames, 1, height, width)
-        )
-        video_features = self.video_proj(
-            video_features.reshape(batch, frames, -1)
-        )
-        attended, _ = self.cross_attention(
-            audio_q, video_features, video_features, need_weights=False
-        )
-        return audio_hidden + self.gate * self.out_proj(attended)
-
-
-# -----------------------------------------------------------------------------
 # Load the full Whisper-large-v3 model for inference
 # -----------------------------------------------------------------------------
 @st.cache_resource(show_spinner="Loading Whisper-large-v3...")
@@ -2092,30 +2051,6 @@ if WEBRTC_AVAILABLE:
                 if len(self.frame_buffer) > 90:
                     self.frame_buffer.pop(0)
             return av.VideoFrame.from_ndarray(image, format="bgr24")
-
-
-def make_decoder_prefix(processor, model):
-    """Build [decoder-start, language, task, timestamp-mode] prefix for Whisper."""
-    start_id = model.config.decoder_start_token_id
-    if start_id is None:
-        start_id = model.generation_config.decoder_start_token_id
-    if start_id is None:
-        raise RuntimeError("Could not determine Whisper decoder-start token ID.")
-
-
-    prompt_pairs = processor.tokenizer.get_decoder_prompt_ids(
-        language="chinese", task="transcribe"
-    )
-    prefix = [int(start_id)]
-    for position, token_id in sorted(prompt_pairs, key=lambda item: item[0]):
-        # Whisper forced prompt positions are absolute decoder positions.
-        while len(prefix) < int(position):
-            prefix.append(int(token_id))
-        if len(prefix) == int(position):
-            prefix.append(int(token_id))
-        else:
-            prefix[int(position)] = int(token_id)
-    return prefix
 
 
 # -----------------------------------------------------------------------------
