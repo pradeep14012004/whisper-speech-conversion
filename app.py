@@ -2059,19 +2059,42 @@ if WEBRTC_AVAILABLE:
 # -----------------------------------------------------------------------------
 # Transcription with the full Whisper-large-v3 model
 # -----------------------------------------------------------------------------
+def merge_transcript_chunks(transcripts, min_overlap=3, max_overlap=120):
+    """Join overlapping Mandarin chunk transcripts without repeating matched text."""
+    merged = ""
+    for transcript in transcripts:
+        current = (transcript or "").strip()
+        if not current:
+            continue
+        if not merged:
+            merged = current
+            continue
+
+        overlap_limit = min(len(merged), len(current), max_overlap)
+        overlap = 0
+        for size in range(overlap_limit, min_overlap - 1, -1):
+            if merged.endswith(current[:size]):
+                overlap = size
+                break
+        merged += current[overlap:]
+    return merged.strip()
+
+
 def recognize_combined(audio_path, video_path):
-    """Transcribe with Whisper-large-v3; keep the existing UI return contract.
+    """Transcribe the full audio with Whisper-large-v3 in overlapping 30s windows.
 
     The legacy small-model LoRA and AV checkpoints are intentionally not loaded:
     they were trained for Whisper-small and cannot be attached to large-v3.
     """
     processor, whisper = load_whisper_large_model()
-
     audio = load_audio_16k(audio_path)
-    inputs = processor(
-        audio, sampling_rate=16000, return_tensors="pt"
-    )
-    input_features = inputs.input_features.to(DEVICE)
+
+    # Whisper's standard encoder window is 30 seconds. Five-second overlap
+    # preserves context at boundaries; exact duplicate text is merged below.
+    sample_rate = 16000
+    window_samples = 30 * sample_rate
+    hop_samples = 25 * sample_rate
+    transcript_chunks = []
 
     # Keep frame extraction for the existing video-preview/UI pipeline.
     frames = (
@@ -2081,24 +2104,38 @@ def recognize_combined(audio_path, video_path):
     )
 
     with torch.inference_mode():
-        tokens = whisper.generate(
-            input_features=input_features,
-            language="chinese",
-            task="transcribe",
-            max_new_tokens=MAX_NEW_TOKENS,
-            num_beams=5,
-            no_repeat_ngram_size=3,
-        )
+        for start in range(0, len(audio), hop_samples):
+            chunk = audio[start:start + window_samples]
+            if chunk.size == 0:
+                continue
+            inputs = processor(
+                chunk, sampling_rate=sample_rate, return_tensors="pt"
+            )
+            input_features = inputs.input_features.to(DEVICE)
+            tokens = whisper.generate(
+                input_features=input_features,
+                language="chinese",
+                task="transcribe",
+                max_new_tokens=MAX_NEW_TOKENS,
+                num_beams=5,
+                no_repeat_ngram_size=3,
+            )
+            chunk_text = processor.batch_decode(
+                tokens, skip_special_tokens=True
+            )[0].strip()
+            if chunk_text:
+                transcript_chunks.append(chunk_text)
+            if start + window_samples >= len(audio):
+                break
 
-    transcript = processor.batch_decode(
-        tokens, skip_special_tokens=True
-    )[0].strip()
+    transcript = merge_transcript_chunks(transcript_chunks)
     if not transcript:
         raise RuntimeError(
             "Whisper-large-v3 returned an empty transcript. Check the audio input."
         )
 
     print(f"[transcription] Whisper model = {WHISPER_MODEL}")
+    print(f"[transcription] processed {len(transcript_chunks)} audio chunk(s)")
     print(f"[transcription] large-v3 transcript = {transcript!r}")
 
     # Compatibility placeholders retain the existing UI/state schema.
