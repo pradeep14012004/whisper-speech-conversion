@@ -2,84 +2,80 @@
 
 ## 1. Purpose and scope
 
-The active application in `app.py` is an **audio-visual Chinese transcription and English dubbing demo**. It takes whispered Chinese audio and its matching video, predicts a Chinese transcript, translates the transcript into English, and synthesizes English speech.
+The active Streamlit app in `app.py` transcribes whispered Mandarin audio with **OpenAI Whisper-large-v3**, optionally applies conservative local Qwen3 correction, translates the selected Chinese transcript into English, and synthesizes English speech.
 
-The output is English speech generated from text. This project does not restore normal-sounding Chinese from whispers and does not clone/preserve the original speaker's voice.
+Video is optional and is used only for frame preview. The active ASR path is audio-only. The application does not restore normal-sounding Chinese from whispers and does not clone or preserve the original speaker's voice.
 
 ## 2. Active data flow
 
 ```mermaid
 flowchart TD
-    A["Whispered Chinese audio upload"] --> C["Decode, mono mix, resample to 16 kHz"]
-    B["Matching video upload"] --> D["Sample 16 frames over video"]
-    D --> E["Grayscale + resize to 48×48"]
-    C --> F["Whisper-small encoder + LoRA adapter"]
-    F --> G["Audio hidden states (768 dimensions)"]
-    E --> H["Small CNN per frame → 128-D frame features"]
-    G --> I["AVResidualAdapter"]
-    H --> I
-    I["AVResidualAdapter: 256-D fusion + 4-head cross-attention + gated residual"] --> J["Whisper decoder → Chinese text"]
-    J --> K["NLLB-200 distilled 600M (zho_Hans → eng_Latn)"]
-    K --> L["English translation"]
-    L --> M["Edge TTS / en-US-AriaNeural"]
-    M --> N["English MP3 audio"]
-    J --> O["Streamlit results and downloads"]
-    L --> O
-    N --> O
+    A["Chinese audio upload"] --> B["Mono mix + resample to 16 kHz"]
+    B --> C["Overlapping 30-second windows"]
+    C --> D["OpenAI Whisper-large-v3"]
+    D --> E["Mandarin transcript"]
+    E --> F["Optional conservative Qwen3 correction"]
+    F --> G["NLLB-200 Chinese → English"]
+    G --> H["Edge TTS · en-US-AriaNeural"]
+    H --> I["English MP3"]
+    V["Optional matching video"] --> P["OpenCV frame preview only"]
 ```
 
-The diagram describes the intended code path in `app.py`. The app preprocesses audio as mono and 16 kHz, rejects audio longer than 120 seconds, samples up to 16 video frames across the clip, converts them to grayscale, resizes frames to 48 × 48, and pads by repeating the last frame if fewer than 16 frames are read.
+The app accepts audio clips up to 120 seconds, converts them to mono 16 kHz, and transcribes them using sequential 30-second windows with a 5-second overlap. The overlapping text is merged at segment boundaries. Model generation uses Mandarin transcription, beam search (`num_beams=5`) and up to 448 new tokens per window.
+
+The optional video is decoded by OpenCV and sampled for preview; those frames are not fed into the active Whisper-large-v3 model.
 
 ## 3. Models and components
 
 | Component | Model/configuration | Role |
 |---|---|---|
-| Base ASR | `openai/whisper-small` | Audio encoder and text decoder, hidden dimension 768 |
-| ASR adaptation | PEFT LoRA, adapter at `outputs/whisper_lora_small/` | Low-rank adaptation; training script targets `q_proj` and `v_proj`, rank 8, alpha 16, dropout 0.05 |
-| Visual fusion | `AVResidualAdapter` in `app.py`, checkpoint `outputs/av_transcription_full.pt` | CNN frame encoder, 128-D visual features, 256-D fusion features, 4-head multi-head attention and gated residual correction |
-| Translation | `facebook/nllb-200-distilled-600M` | NLLB-200 English translation using Chinese source code `zho_Hans` and English target code `eng_Latn` |
-| Speech generation | Edge TTS voice `en-US-AriaNeural` | Converts translated English text to synthesized English speech |
-| UI | Streamlit | Accepts uploads and displays text and audio player/download |
+| **Active ASR** | `openai/whisper-large-v3` | Full Mandarin audio transcription |
+| ASR library | Hugging Face Transformers | Whisper processor and conditional generation model |
+| Model override | `WHISPER_MODEL` | Optional model identifier override; defaults to large-v3 |
+| Optional correction | Ollama `qwen3:4b` | Conservative Mandarin transcript correction |
+| Translation | `facebook/nllb-200-distilled-600M` | Chinese-to-English translation |
+| Speech generation | Edge TTS `en-US-AriaNeural` | Synthesizes English speech |
+| Video preview | OpenCV | Optional video decoding and frame display |
+| Audio | Librosa, SoundFile | Audio loading and preprocessing |
+| UI | Streamlit | Uploads, transcription, translation, playback and downloads |
 
-### Offline benchmark models
+### Legacy Whisper-small experiments
 
-- `openai/whisper-large-v3` is used by separate evaluation scripts as a stronger ASR comparison model. It is not loaded by `app.py`.
-- Base `openai/whisper-small` predictions are compared with the same model plus the project LoRA adapter.
-- AV pilot and expanded-training experiments use frozen Whisper-small + LoRA and train an AV residual adapter with a transcript cross-entropy objective.
+The repository retains earlier experiments using:
 
-### Inactive models and paths
+- `openai/whisper-small` with a PEFT LoRA adapter;
+- a second Whisper-small audio-only LoRA adapter;
+- `AVResidualAdapter` and the saved AV checkpoint;
+- token-level fusion and historical training/evaluation scripts.
 
-The older acoustic conversion experiments (audio/video-to-mel, mel reconstruction, and HiFi-GAN/vocoder experiments) are retained under `archive/conversion_experiments/`. They are not part of the active app, which generates English audio using Edge TTS after translation.
+These components remain for reproducibility but are **not loaded by the active `app.py`**. Their adapter and AV weights were trained for Whisper-small and cannot be attached to Whisper-large-v3 as drop-in modules.
 
 ## 4. Checkpoints and runtime loading
 
-- `outputs/whisper_lora_small/` must contain the PEFT adapter and tokenizer files.
-- `outputs/av_transcription_full.pt` must contain the `av_adapter` state dict expected by `app.py`.
-- The base Whisper and NLLB models are downloaded by Transformers on first use and cached locally.
-- The app uses the GPU when `torch.cuda.is_available()` and otherwise falls back to CPU. CPU inference will be slower.
-- Models are cached across Streamlit reruns using `st.cache_resource`.
+The active app does not require a repository-local ASR adapter or AV checkpoint. It downloads `openai/whisper-large-v3` and its processor from Hugging Face on first use and caches them through Streamlit's `st.cache_resource`.
 
-**Checkpoint/result caveat:** `FINAL_RESULTS.txt` records historical results for `outputs/av_transcription_pilot.pt`. That pilot checkpoint is not the checkpoint loaded by the current `app.py`; its results must not be presented as measurements of `outputs/av_transcription_full.pt`.
+The model loads with FP16 weights on CUDA or Apple MPS and FP32 weights on CPU. Input features are cast to the loaded model's dtype. CUDA is preferred when available, followed by Apple MPS and CPU.
+
+Whisper-large-v3 is substantially more memory-intensive than Whisper-small. A supported GPU or Apple Silicon device with adequate available memory is recommended; CPU inference may be slow.
 
 ## 5. How to run
 
-Install dependencies and launch from the repository root:
+Install PyTorch for the local platform, install the project dependencies, and start Streamlit:
 
 ```bash
+python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-Local browser URL is typically `http://localhost:8501`. For remote servers, open the forwarded port URL provided by the host.
+The local browser URL is typically `http://localhost:8501`. The initial model load downloads the large-v3 weights and processor.
 
-## 6. Dataset and training dependencies
+## 6. Dataset and legacy training dependencies
 
-The interactive demo requires its checkpoint files and model downloads, plus matching user-uploaded audio and video. It does not require the full training dataset to be present.
+The interactive large-v3 app does not require the old training data or adapters. Legacy Whisper-small training and AV evaluation scripts may require datasets, manifests, video features and checkpoints that are not included in the repository. Check each script's paths and hardware requirements before running it.
 
-Training and offline evaluation scripts are separate workflows and usually require local datasets and prepared files under `outputs/`, including manifests and video-feature arrays. Raw dataset and cache folders are git-ignored. They need to be obtained separately, subject to the dataset license; a Hugging Face token is not automatically used by `app.py`.
+## 7. Evaluation status
 
-## 7. Evaluation and validation status
+The repository records an official-test comparison over 3,289 clips: Whisper-small base CER 42.27%, Whisper-small plus project LoRA CER 40.45%, and Whisper-large-v3 CER 18.81%. These are saved historical predictions and do not guarantee the same performance on new input recordings.
 
-The evaluation scripts cover character error rate (CER), some word error rate (WER) comparisons, per-utterance results, per-speaker CER, and exact/empty output checks. See [docs/EVALUATION_RESULTS.md](docs/EVALUATION_RESULTS.md) for recorded and recomputed numbers, metric definitions, dataset coverage, and limitations.
-
-The three saved official-test ASR prediction CSVs have been scored on the same 3,289 clips in the report's NFKC/lowercase/alphanumeric normalization. Their results compare ASR models, but do not validate the translation or speech generation stages. The complete upload-to-English-audio path still requires an end-to-end test with a real matching audio/video pair.
+Historical AV pilot scores refer to a separate checkpoint and incomplete visual coverage. They must not be attributed to the active Whisper-large-v3 app. Translation and generated speech have not been quantitatively evaluated in the committed results.
