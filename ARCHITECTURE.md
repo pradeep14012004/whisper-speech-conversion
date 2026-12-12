@@ -21,7 +21,7 @@ flowchart TD
     V["Optional matching video"] --> P["OpenCV frame preview only"]
 ```
 
-The app accepts audio clips up to 120 seconds, converts them to mono 16 kHz, and transcribes them using sequential 30-second windows with a 5-second overlap. The overlapping text is merged at segment boundaries. Model generation uses Mandarin transcription, beam search (`num_beams=5`) and up to 448 new tokens per window.
+The app accepts audio clips up to 120 seconds, converts them to mono 16 kHz, and transcribes them using sequential 30-second windows with a 5-second overlap. The overlapping text is merged at segment boundaries. Model generation uses Mandarin transcription, beam search (`num_beams=5`) and up to 420 new tokens per window.
 
 The optional video is decoded by OpenCV and sampled for preview; those frames are not fed into the active Whisper-large-v3 model.
 
