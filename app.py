@@ -470,8 +470,8 @@ def render_pipeline_flow(metrics):
 
     steps = [
         ("🎞️", "Capture", "Audio + video input", metrics.get("total_pipeline") is not None, "—"),
-        ("🧠", "Whisper-large-v3", "Direct Mandarin speech recognition", t("original_av_inference"), t("original_av_inference")),
-        ("🔀", "Transcript selection", "Large-v3 output passed to translation", metrics.get("original_av_inference") is not None, "—"),
+        ("🧠", "Whisper-large-v3", "Direct Mandarin speech recognition", t("whisper_large_v3_inference"), t("whisper_large_v3_inference")),
+        ("🔀", "Transcript selection", "Large-v3 output passed to translation", metrics.get("whisper_large_v3_inference") is not None, "—"),
         ("🌐", "Translate", "NLLB-200 600M → English", t("translation"), t("translation")),
         ("🔊", "Speech", "Edge TTS · en-US-Aria", t("speech_generation"), t("speech_generation")),
     ]
@@ -506,9 +506,7 @@ def ensure_session_defaults():
         st.session_state["last_stage_metrics"] = {
             "audio_preprocessing": None,
             "video_preprocessing": None,
-            "original_av_inference": None,
-            "new_lora_inference": None,
-            "token_fusion": None,
+            "whisper_large_v3_inference": None,
             "translation": None,
             "speech_generation": None,
             "total_pipeline": None,
@@ -864,9 +862,7 @@ def render_input_studio():
         stage_timing = {
             "audio_preprocessing": None,
             "video_preprocessing": None,
-            "original_av_inference": None,
-            "new_lora_inference": None,
-            "token_fusion": None,
+            "whisper_large_v3_inference": None,
             "translation": None,
             "speech_generation": None,
             "total_pipeline": None,
@@ -911,7 +907,7 @@ def render_input_studio():
                         selected_path,
                         fusion_error,
                     ) = recognize_combined(audio_path, video_path)
-                    stage_timing["original_av_inference"] = time.perf_counter() - start
+                    stage_timing["whisper_large_v3_inference"] = time.perf_counter() - start
 
                 if video_frames:
                     st.subheader("Video frame preview")
@@ -922,9 +918,6 @@ def render_input_studio():
                             st.image(frame, caption=f"Video frame {i + 1}", clamp=True, use_container_width=True)
                 else:
                     st.caption("No video supplied. Whisper-large-v3 transcribed the audio directly.")
-
-                if fusion_error:
-                    st.warning(f"Token-score fusion had an issue: {fusion_error}")
 
                 base_chinese = (local_selected or "").strip()
                 original_chinese = base_chinese
@@ -1003,7 +996,7 @@ def render_input_studio():
                     "id": len(st.session_state["history_log"]) + 1,
                     "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "audio_name": Path(audio_path.name).name,
-                    "video_name": Path(video_path.name).name,
+                    "video_name": Path(video_path.name).name if video_path is not None else None,
                     "chinese": final_mandarin_text,
                     "original_av_text": original_av_text,
                     "new_lora_text": new_2k_text,
@@ -1209,7 +1202,7 @@ def render_performance_analytics():
     page_header("Performance Analytics", "Stage-by-stage runtime and memory footprint", "📈")
     metrics = st.session_state.get("last_stage_metrics", {})
     active = [
-        ("Whisper-large-v3 inference", metrics.get("original_av_inference")),
+        ("Whisper-large-v3 inference", metrics.get("whisper_large_v3_inference")),
         ("Translation", metrics.get("translation")),
         ("Speech generation", metrics.get("speech_generation")),
         ("Total pipeline", metrics.get("total_pipeline")),
