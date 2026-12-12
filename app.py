@@ -942,7 +942,7 @@ def render_input_studio():
                     with st.spinner("Applying conservative Qwen3 Mandarin correction..."):
                         original_chinese, corrected_chinese, qwen3_explanation, qwen3_uncertain = correct_mandarin_transcription_with_metadata(
                             fused_transcript=base_chinese,
-                            audio_transcript=None,
+                            audio_transcript=base_chinese,
                             av_transcript=lip_reading_text or None,
                             large_v3_transcript=base_chinese,
                             confidence=None,
@@ -1162,8 +1162,11 @@ def render_recognition_studio():
         return
     st.subheader("Model comparison")
     predictions = {
-        "Whisper-large-v3": current.get("original_av_text") or current.get("chinese") or "N/A",
+        "Whisper-large-v3 · audio": current.get("original_av_text") or current.get("chinese") or "N/A",
     }
+    if current.get("lip_reading_text"):
+        predictions["CMLR · visual lip reading"] = current["lip_reading_text"]
+    predictions["Final audio-visual transcript"] = current.get("chinese") or "N/A"
     for name, value in predictions.items():
         st.markdown(f"**{name}:** {value}")
 
@@ -1174,6 +1177,8 @@ def render_recognition_studio():
         st.metric("CER", "N/A" if metrics["CER"] == "N/A" else f"{metrics['CER']:.4f}")
     else:
         st.caption("Ground-truth transcript unavailable. WER/CER will appear as N/A until a reference is provided.")
+    if current.get("lip_reading_status"):
+        st.caption(f"CMLR status: {current['lip_reading_status']}")
 
 
 def render_translation_studio():
